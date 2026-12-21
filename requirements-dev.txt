@@ -1,0 +1,6 @@
+# Everything needed to develop and test (includes runtime deps)
+-r requirements.txt
+pytest>=9.2,<10
+httpx2>=2.18,<3  # used by FastAPI's TestClient
+ruff==0.17.8
+pre-commit>=4.7,<5
