@@ -1,7 +1,7 @@
 # SwitchYard
 A shared, OpenAI-compatible LLM gateway with multi-tenant auth, rate limiting, failover, smart model routing, and deadline-aware batch scheduling.
 
-Sprint 1 ships only the service skeleton: a `/health` endpoint, tests and linting.
+Sprint 1 ships only the service skeleton: a `/health` endpoint, tests, linting and CI.
 
 ## Setup (macOS)
 
@@ -31,11 +31,14 @@ ruff check .           # lint
 ruff format .          # auto-format
 ```
 
+CI (GitHub Actions) runs the same lint and test steps on every pull request.
+
 ## Project layout
 
 ```
 app/main.py              FastAPI app
 tests/                   pytest tests
+.github/workflows/ci.yml CI: lint + test on every PR
 pyproject.toml           ruff and pytest settings
 requirements*.txt        dependencies (runtime / dev)
 ```
