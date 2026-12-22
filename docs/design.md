@@ -6,7 +6,7 @@ A shared, OpenAI-compatible LLM gateway so ~20 internal apps call one endpoint i
 
 - **Who uses it:** about 20 internal apps, built by a dozen product teams, that already call LLMs.
 - **Why:** today each team manages its own keys, limits and spend. One team can starve the others, an outage takes everyone down, and nobody sees the total cost. The gateway is one front door that fixes all three.
-- **How much traffic:** about 1 million requests a day, peaking around 50 per second; about 1.5 billion tokens a day, roughly $1,350 a day before smart routing.
+- **How much traffic:** about 1 million requests a day, peaking around 50 per second; about 1.5 billion tokens a day, roughly $685 a day before smart routing.
 - **Gateway overhead target:** the gateway itself adds under 15 ms (p95) on top of the model's own time.
 
 ## Context and goals
@@ -54,8 +54,10 @@ A transparent model for 20 connected apps. Every number below follows from these
 | Total requests per day | 1,000,000 |
 | Peak factor (vs 24h average) | 4x |
 | Avg tokens per request | 1,000 in + 500 out = 1,500 |
-| Large-model rate (120B-class) | $0.90 / M tokens (in and out) |
-| Small-model rate (20B-class) | $0.15 / M tokens |
+| Large-model rate (gpt-oss-120b) | $0.33 in / $0.71 out per M tokens |
+| Small-model rate (gpt-oss-20b) | $0.17 in / $0.36 out per M tokens |
+
+Rates are from [Groq's model page](https://console.groq.com/docs/models), checked 2026-12-21.
 
 **Peak QPS.** 24h average = 1,000,000 / 86,400 ≈ 11.6 req/s. At a 4x peak factor, **peak ≈ 46 req/s, round to ~50 QPS**. Design for ~100 QPS (2x headroom).
 
@@ -63,12 +65,19 @@ A transparent model for 20 connected apps. Every number below follows from these
 
 **Cost.**
 
-- All traffic on a large model: 1,500M × $0.90/M = **~$1,350/day (~$40,500/month)**.
-- With routing ~70% of traffic to a small model: blended rate = 0.7×$0.15 + 0.3×$0.90 = $0.375/M → 1,500M × $0.375 = **~$560/day (~$16,900/month)**.
+- All traffic on the large model: 1,000M × $0.33/M + 500M × $0.71/M = **~$685/day (~$20,600/month)**.
+- All traffic on the small model would cost ~$350/day, so routing ~70% of traffic to it costs 0.7 × $350 + 0.3 × $685 = **~$450/day (~$13,500/month)**.
 
-The ~$24k/month gap between those two lines is the business case for the routing work in Phase 2.
+The ~$7k/month gap (about 34%) is the business case for the routing work in Phase 2.
 
-> **Reported numbers (for the sprint):** peak ~50 QPS (design for 100) · ~1.5B tokens/day · ~$1,350/day baseline, ~$560/day with routing.
+**What the numbers mean for the design**
+
+- ~50 QPS is small, so one service can carry it. Running several copies is for availability, not scale.
+- If a call takes ~5 s, about 250 requests are in flight at peak. The gateway mostly waits, so it must be async.
+- 1.5B tokens/day averages ~1M tokens/minute, above the 250K/minute Groq lists for one model on its Developer plan. Provider quota is the real bottleneck, which is why rate limiting, several providers and scheduling matter.
+- At ~1 KB per log row (no prompt text), logs grow ~1 GB/day, ~365 GB/year. A single Postgres is enough; no sharding.
+
+> **Reported numbers (for the sprint):** peak ~50 QPS (design for 100) · ~1.5B tokens/day · ~$685/day baseline, ~$450/day with routing.
 
 ## Interface
 
