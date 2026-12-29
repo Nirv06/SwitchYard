@@ -210,6 +210,37 @@ def test_gemini_bad_key_and_retry_delay() -> None:
     assert (caught.value.status, caught.value.retry_after) == (429, "37")
 
 
+# --- Hanging up ---
+
+
+@pytest.mark.parametrize("cls", [GroqProvider, GeminiProvider])
+def test_closing_a_stream_early_cancels_the_upstream_request(cls) -> None:
+    event = gemini_event("hi") | {"choices": [{"index": 0, "delta": {"content": "hi"}}]}
+
+    class EndlessBody(httpx2.AsyncByteStream):
+        closed = False
+
+        async def __aiter__(self):
+            while True:
+                yield f"data: {json.dumps(event)}\n\n".encode()
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    body = EndlessBody()
+
+    async def run() -> None:
+        upstream = Upstream(httpx2.Response(200, stream=body))
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(upstream)) as client:
+            chunks = cls(client, "k").stream(request(), "real-name")
+            await anext(chunks)
+            assert not body.closed
+            await chunks.aclose()
+            assert body.closed
+
+    asyncio.run(run())
+
+
 # --- Errors look the same whichever provider they came from ---
 
 

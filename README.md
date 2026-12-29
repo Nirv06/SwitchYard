@@ -43,6 +43,22 @@ Or point any OpenAI SDK at `http://127.0.0.1:8000/v1`. **There is no caller auth
 - **Every call logs one JSON line**: provider, status, tokens, `latency_ms`, and `ttft_ms` (time to first visible text, streaming only). Prompts and answers are not logged.
 - **Gemini models are text only for now.** Tools, images and JSON mode return a 400 instead of being ignored.
 
+## Measure latency
+
+With the server running, this calls one Groq and one Gemini model 20 times each and prints the median time to first token and total latency:
+
+```bash
+python scripts/measure_latency.py
+```
+
+## Add a provider
+
+1. Write an adapter in `app/providers/` with `complete` and `stream` (see `Provider` in `base.py`).
+2. Create it in `build_providers` in `app/main.py`, with its API key in `app/config.py`.
+3. Add its models to `MODELS` in `app/registry.py`.
+
+The endpoint, error handling and call log don't change.
+
 ## Test and lint
 
 ```bash
@@ -62,6 +78,7 @@ app/registry.py          model name -> provider
 app/providers/           adapters: groq, gemini, mock (interface in base.py)
 app/errors.py            the one error format, and how provider errors map to it
 app/call_log.py          tokens, latency and time to first token per call
+scripts/                 latency measurement
 tests/                   pytest tests (no network, no keys)
 .github/workflows/ci.yml CI: lint + test on every PR
 pyproject.toml           ruff and pytest settings
