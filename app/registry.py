@@ -9,6 +9,7 @@ MODELS: dict[str, tuple[str, str]] = {
     "gpt-oss-20b": ("groq", "openai/gpt-oss-20b"),
     "gemini-3.8-flash": ("gemini", "gemini-3.8-flash"),
     "gemini-3.5-flash-lite": ("gemini", "gemini-3.5-flash-lite"),
+    "cheaper-inference/gpt-4.1-mini": ("cheaper-inference", "gpt-4.1-mini"),
     "mock": ("mock", "mock"),
 }
 

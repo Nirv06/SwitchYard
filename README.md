@@ -1,7 +1,7 @@
 # SwitchYard
 A shared, OpenAI-compatible LLM gateway with multi-tenant auth, rate limiting, failover, smart model routing, and deadline-aware batch scheduling.
 
-Works today: `POST /v1/chat/completions` in front of Groq and Gemini, streaming and non-streaming.
+The `POST /v1/chat/completions` endpoint supports streaming and non-streaming calls to Groq, Gemini and Cheaper Inference.
 
 ## Setup (macOS)
 
@@ -29,6 +29,7 @@ Then open http://127.0.0.1:8000/health (should return `{"status": "ok"}`) or htt
 | --- | --- |
 | `gpt-oss-120b`, `gpt-oss-20b` | Groq |
 | `gemini-3.8-flash`, `gemini-3.5-flash-lite` | Gemini |
+| `cheaper-inference/gpt-4.1-mini` | Cheaper Inference (paid). Set both `ENABLE_CHEAPER_INFERENCE=1` and `CHEAPER_INFERENCE_API_KEY` before starting the gateway. |
 | `mock` | Fake answers, no key needed. Start the server with `ENABLE_MOCK_PROVIDER=1` |
 
 ```bash
@@ -42,6 +43,7 @@ Or point any OpenAI SDK at `http://127.0.0.1:8000/v1`. **There is no caller auth
 - **Errors** always look like `{"error": {"message", "type", "param", "code"}}`. If a provider fails after a stream has started, the error is sent as the last event and there is no `[DONE]`.
 - **Every call logs one JSON line**: provider, status, tokens, `latency_ms`, and `ttft_ms` (time to first visible text, streaming only). Prompts and answers are not logged.
 - **Gemini models are text only for now.** Tools, images and JSON mode return a 400 instead of being ignored.
+- **Cheaper Inference** receives the conversation only for the qualified model above. Any local caller can spend the gateway's credits when the route is enabled. The adapter uses [model lock](https://www.cheaperinference.com/api-reference) to prevent model substitution and treats a stream that ends without token counts as an upstream error.
 
 ## Measure latency
 
@@ -75,7 +77,7 @@ CI (GitHub Actions) runs the same lint and test steps on every pull request.
 app/main.py              FastAPI app, provider setup, error handlers
 app/chat.py              POST /v1/chat/completions, streaming
 app/registry.py          model name -> provider
-app/providers/           adapters: groq, gemini, mock (interface in base.py)
+app/providers/           provider adapters (interface in base.py)
 app/errors.py            the one error format, and how provider errors map to it
 app/call_log.py          tokens, latency and time to first token per call
 scripts/                 latency measurement
