@@ -15,6 +15,7 @@ from app import chat
 from app.config import Settings
 from app.errors import GatewayError, bad_request
 from app.providers.base import Provider
+from app.providers.cheaper_inference import CheaperInferenceProvider
 from app.providers.gemini import GeminiProvider
 from app.providers.groq import GroqProvider
 from app.providers.mock import MockProvider
@@ -25,6 +26,10 @@ def build_providers(settings: Settings, client: httpx2.AsyncClient) -> dict[str,
         "groq": GroqProvider(client, settings.groq_api_key),
         "gemini": GeminiProvider(client, settings.gemini_api_key),
     }
+    if settings.cheaper_inference_api_key:
+        providers["cheaper-inference"] = CheaperInferenceProvider(
+            client, settings.cheaper_inference_api_key
+        )
     if settings.enable_mock:
         providers["mock"] = MockProvider(delay_s=0.1)
     return providers

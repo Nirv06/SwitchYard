@@ -1,4 +1,4 @@
-"""Groq and Gemini adapters, against canned HTTP responses instead of the real APIs."""
+"""Provider adapters, against canned HTTP responses instead of the real APIs."""
 
 import asyncio
 import json
@@ -6,9 +6,13 @@ import json
 import httpx2
 import pytest
 
+from app.config import Settings
 from app.errors import GatewayError
+from app.main import build_providers
+from app.providers.cheaper_inference import CheaperInferenceProvider
 from app.providers.gemini import GeminiProvider
 from app.providers.groq import GroqProvider
+from app.registry import resolve
 from app.schemas import ChatRequest
 
 
@@ -102,6 +106,105 @@ def test_groq_cut_off_stream_is_an_error(events) -> None:
     with pytest.raises(GatewayError) as caught:
         call(GroqProvider, Upstream(sse(*events)), request(), stream=True)
     assert caught.value.code == "upstream_stream_failed"
+
+
+# --- Cheaper Inference ---
+
+
+@pytest.mark.parametrize("enabled, key", [("1", None), ("1", "   "), ("", "dedicated")])
+def test_cheaper_inference_requires_opt_in_and_its_own_key(monkeypatch, enabled, key) -> None:
+    monkeypatch.setenv("ENABLE_CHEAPER_INFERENCE", enabled)
+    monkeypatch.setenv("OPENAI_API_KEY", "unrelated")
+    monkeypatch.setenv("GROQ_API_KEY", "groq-key")
+    monkeypatch.delenv("CHEAPER_INFERENCE_API_KEY", raising=False)
+    if key is not None:
+        monkeypatch.setenv("CHEAPER_INFERENCE_API_KEY", key)
+
+    async def run() -> None:
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(pytest.fail)) as client:
+            providers = build_providers(Settings.from_env(), client)
+            assert resolve("gpt-oss-20b", providers) == (providers["groq"], "openai/gpt-oss-20b")
+            with pytest.raises(GatewayError) as caught:
+                resolve("cheaper-inference/gpt-4.1-mini", providers)
+            assert caught.value.code == "model_not_found"
+
+    asyncio.run(run())
+
+
+def test_cheaper_inference_only_routes_the_qualified_model(monkeypatch) -> None:
+    monkeypatch.setenv("ENABLE_CHEAPER_INFERENCE", "1")
+    monkeypatch.setenv("CHEAPER_INFERENCE_API_KEY", " dedicated ")
+    monkeypatch.setenv("OPENAI_API_KEY", "unrelated")
+    choices = [{"message": {"role": "assistant", "content": "hello"}}]
+    usage = {"prompt_tokens": 2, "completion_tokens": 1}
+    reply = {
+        "choices": choices,
+        "billing": {"billed_cost_usd": "0.01"},
+        "usage": usage | {"cost": 0.01},
+    }
+    upstream = Upstream(httpx2.Response(200, json=reply))
+
+    async def run() -> None:
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(upstream)) as client:
+            providers = build_providers(Settings.from_env(), client)
+            with pytest.raises(GatewayError):
+                resolve("gpt-4.1-mini", providers)
+            name = "cheaper-inference/gpt-4.1-mini"
+            provider, model = resolve(name, providers)
+            result = await provider.complete(request(model=name, max_tokens=12), model)
+            assert result == {"choices": choices, "usage": usage}
+
+    asyncio.run(run())
+    assert str(upstream.request.url) == "https://api.cheaperinference.com/v1/chat/completions"
+    assert upstream.request.headers["authorization"] == "Bearer dedicated"
+    assert upstream.request.headers["x-ci-model-lock"] == "1"
+    assert upstream.sent == {
+        "model": "gpt-4.1-mini",
+        "messages": [{"role": "user", "content": "hi"}],
+        "max_completion_tokens": 12,
+    }
+
+
+@pytest.mark.parametrize("status", [200, 400])
+def test_cheaper_inference_does_not_echo_provider_errors(status) -> None:
+    reply = httpx2.Response(status, json={"error": {"message": "private"}})
+    with pytest.raises(GatewayError) as caught:
+        call(CheaperInferenceProvider, Upstream(reply), request())
+    assert "private" not in str(caught.value)
+
+
+def test_cheaper_inference_rejects_an_empty_completion() -> None:
+    with pytest.raises(GatewayError) as caught:
+        upstream = Upstream(httpx2.Response(200, json={"choices": []}))
+        call(CheaperInferenceProvider, upstream, request())
+    assert caught.value.status == 502
+
+
+def test_cheaper_inference_stream_includes_usage() -> None:
+    delta = {"choices": [{"delta": {"content": "hi"}}]}
+    usage = {"choices": [], "usage": {"prompt_tokens": 1, "completion_tokens": 2}}
+    with_cost = {"choices": [], "usage": usage["usage"] | {"cost": 0.01}}
+    upstream = Upstream(sse(delta, with_cost, "[DONE]"))
+    chunks = call(CheaperInferenceProvider, upstream, request(stream=True), stream=True)
+    assert chunks == [delta, usage]
+    assert upstream.sent["stream"] is True
+    assert upstream.sent["stream_options"] == {"include_usage": True}
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        [{"choices": []}],
+        [{"error": {"message": "private"}}],
+        [{"choices": [{"delta": {"content": "partial"}}]}, "[DONE]"],
+        [{"choices": [], "usage": {"prompt_tokens": 1, "completion_tokens": None}}, "[DONE]"],
+    ],
+)
+def test_cheaper_inference_stream_failure(events) -> None:
+    with pytest.raises(GatewayError) as caught:
+        call(CheaperInferenceProvider, Upstream(sse(*events)), request(), stream=True)
+    assert caught.value.code == "upstream_stream_failed"
+    assert "private" not in str(caught.value)
 
 
 # --- Gemini ---
@@ -213,7 +316,7 @@ def test_gemini_bad_key_and_retry_delay() -> None:
 # --- Hanging up ---
 
 
-@pytest.mark.parametrize("cls", [GroqProvider, GeminiProvider])
+@pytest.mark.parametrize("cls", [GroqProvider, GeminiProvider, CheaperInferenceProvider])
 def test_closing_a_stream_early_cancels_the_upstream_request(cls) -> None:
     event = gemini_event("hi") | {"choices": [{"index": 0, "delta": {"content": "hi"}}]}
 
@@ -244,7 +347,7 @@ def test_closing_a_stream_early_cancels_the_upstream_request(cls) -> None:
 # --- Errors look the same whichever provider they came from ---
 
 
-@pytest.mark.parametrize("cls", [GroqProvider, GeminiProvider])
+@pytest.mark.parametrize("cls", [GroqProvider, GeminiProvider, CheaperInferenceProvider])
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize(
     ("reply", "status", "code"),
@@ -265,7 +368,7 @@ def test_upstream_errors(cls, stream, reply, status, code) -> None:
     assert (caught.value.status, caught.value.code) == (status, code)
 
 
-@pytest.mark.parametrize("cls", [GroqProvider, GeminiProvider])
+@pytest.mark.parametrize("cls", [GroqProvider, GeminiProvider, CheaperInferenceProvider])
 def test_missing_key(cls) -> None:
     with pytest.raises(GatewayError) as caught:
         call(cls, Upstream(httpx2.Response(200)), request(), key=None)
